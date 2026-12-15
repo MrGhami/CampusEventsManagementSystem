@@ -1,82 +1,185 @@
 # Campus Events Management System (CEMS)
 
-Course Project #1 — server-rendered ASP.NET Core MVC application.
+Course Project #1 (COMP2052). CEMS is a server-rendered ASP.NET Core MVC/Razor application with
+ASP.NET Core Identity, EF Core, SQL Server, project-owned CSS and an xUnit test project.
+
+[![CEMS CI](https://github.com/MrGhami/CampusEventsManagementSystem/actions/workflows/cems-ci.yml/badge.svg)](https://github.com/MrGhami/CampusEventsManagementSystem/actions/workflows/cems-ci.yml)
+
+## Repository layout
+
+- `CampusEvents.slnx` — solution file
+- `src/CampusEvents/` — MVC application (`net10.0`)
+- `tests/CampusEvents.Tests/` — relational (SQL Server) and authenticated HTTP tests
+- `RTM.MD` — requirements traceability matrix (one section per lesson + final reconciliation)
+- `docs/Project1-Traceability.md` — evidence context and release record
+- `docs/Production-Readiness.md` — operational controls, configuration inventory, privileges, data inventory
+- `docs/Operations-SOP.md` — deployment SOP and go/no-go checklist
+- `docs/Recovery-and-Incident-Response.md` — outage/restore runbook and incident playbook
+- `.github/workflows/cems-ci.yml` — CI quality gate and Release artifact (reusable)
+- `.github/workflows/cems-deploy-azure.yml` — CD: reruns CI on `main`, then deploys the same tested ZIP to Azure App Service with OIDC
 
 ## Prerequisites
 
-- .NET 10.x SDK
-- SQL Server Express **LocalDB** (Windows) — check with `sqllocaldb info MSSQLLocalDB`
-  - macOS/Linux: use an instructor-approved SQL Server endpoint instead.
+| Tool | Version used | Check |
+| --- | --- | --- |
+| .NET SDK | 10.0.x (`TargetFramework` `net10.0`) | `dotnet --info` |
+| EF Core CLI (local tool) | `dotnet-ef` 10.0.13 | `dotnet ef --version` |
+| SQL Server Express LocalDB | 2025 (v17, `MSSQLLocalDB`) | `sqllocaldb info MSSQLLocalDB` |
+| Browsers tested | ___ and ___ | |
+
+LocalDB is Windows-only. On macOS/Linux use an instructor-approved SQL Server endpoint.
+If `sqllocaldb` is not on PATH, it is under `C:\Program Files\Microsoft SQL Server\170\Tools\Binn\`.
 
 ## First-time setup (from the solution folder)
 
-Restore the local EF Core CLI tool (`dotnet-ef` 10.0.13):
-
 ```cmd
+git clone https://github.com/MrGhami/CampusEventsManagementSystem.git
+cd CampusEventsManagementSystem
 dotnet tool restore
+dotnet restore
 ```
 
-Store the Development connection string in User Secrets (never in `appsettings.json`):
+Store Development configuration in **User Secrets** (never in `appsettings.json` or Git):
 
 ```cmd
 dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Server=(localdb)\MSSQLLocalDB;Database=CampusEventsDb;Trusted_Connection=True;MultipleActiveResultSets=true" --project src\CampusEvents
-```
-
-Configure the two Development classroom accounts (choose your own strong passwords: 8+ characters with upper, lower and a digit; never commit them):
-
-```cmd
 dotnet user-secrets set "SeedAccounts:Administrator:Email" "admin@campus.local" --project src\CampusEvents
 dotnet user-secrets set "SeedAccounts:Administrator:Password" "<your-admin-password>" --project src\CampusEvents
 dotnet user-secrets set "SeedAccounts:Organizer:Email" "organizer@campus.local" --project src\CampusEvents
 dotnet user-secrets set "SeedAccounts:Organizer:Password" "<your-organizer-password>" --project src\CampusEvents
 ```
 
-Apply the EF Core migrations to create the database schema:
+Passwords: 8+ characters with an uppercase letter, a lowercase letter and a digit.
+
+## Database and application
 
 ```cmd
+dotnet ef migrations list --project src\CampusEvents
 dotnet ef database update --project src\CampusEvents --startup-project src\CampusEvents -- --environment Development
+dotnet run --project src\CampusEvents
 ```
 
-In Development, the application seeds sample Categories, an organizer and five sample Events on startup, then creates the `Organizer` and `Administrator` roles and the two classroom accounts from User Secrets.
+Open the URL printed by the application (stop with Ctrl+C). For HTTPS run `dotnet dev-certs https --trust`
+once, then `dotnet run --project src\CampusEvents --launch-profile https`.
 
-## Build, test and run
+In Development the app seeds three Categories, a sample organizer and five sample Events, then the
+`Organizer`/`Administrator` roles and the two classroom accounts from User Secrets. Seeding never runs in
+other environments. Never use `EnsureCreated` or drop a production database; migrations are applied only
+through the deployment procedure (`docs/Operations-SOP.md`).
+
+## Automated tests
 
 ```cmd
-dotnet build
-dotnet test
-dotnet run --project src/CampusEvents
+dotnet test .\tests\CampusEvents.Tests\CampusEvents.Tests.csproj --list-tests
+dotnet test .\tests\CampusEvents.Tests\CampusEvents.Tests.csproj
 ```
 
-The tests create their own temporary `CemsL02Test_<GUID>` databases on `(localdb)\MSSQLLocalDB`, apply the migrations and delete only those databases afterwards. To use another SQL Server for tests, set `CEMS_TEST_SQLSERVER` to a connection string that targets the `master` database.
+Each test creates its own `CemsL02Test_<GUID>` database on `(localdb)\MSSQLLocalDB`, applies the
+migrations, and drops only that database. To use another SQL Server, set `CEMS_TEST_SQLSERVER` to a
+connection string that targets **`master`** of a disposable test server — never an application database.
+Test hosts run in the `Testing` environment (`appsettings.Testing.json` raises the account rate limit
+because every in-memory test request shares one "unknown" client address; the dedicated rate-limit tests
+set their own small budget).
 
-If you want to use HTTPS run:
+The suite covers catalog filtering/pagination, Identity, Organizer lifecycle and ownership, Registration
+capacity (including the competing last-seat test), Administrator workflows, and the Lesson 09 hardening:
+generic error page, account rate limiting (HTTP 429), metadata-only HTTP logging, security events, cookie
+policy, application time zone, and SQL Server lock interleavings between Edit and
+Publish/Cancel/Admin Cancel/Registration Cancel/Register.
+
+## Final-seat verification
+
+1. Automated: `CompetingRequests_ForLastSeat_OnlyOnePersists` and `RegisterAndCapacityEdit_*` (SQL Server).
+2. Manual: with a capacity-1 Published Event, two Participants in two browsers press Register; exactly one
+   succeeds and the other sees "No places are currently available."; `SELECT COUNT(*) FROM Registrations WHERE EventId = <id>` returns 1.
+
+## Roles, security and error handling
+
+- Participant = any signed-in user. `Organizer` and `Administrator` are independent roles assigned through
+  `/AdminUsers` (or Development seeding). A role change appears after the user signs in again.
+- Every protected action enforces the role **and** ownership on the server; every POST validates the
+  antiforgery token; foreign resources return 404.
+- Outside Development, unexpected faults show a generic page (HTTP 500) with a reference ID only.
+- Login and Register POSTs are rate-limited (HTTP 429 with `Retry-After`). Identity lockout is intentionally off (see `docs/Production-Readiness.md`).
+- HTTP logging records only method, path, status and duration. Security events record IDs, action, outcome and trace ID — never emails, passwords, cookies or rosters.
+- Eligibility times use `Application:TimeZoneId` (`America/Puerto_Rico`, UTC−04, no DST), validated at startup.
+
+## Dependency audit
 
 ```cmd
-dotnet dev-certs https --trust
+dotnet package list --project src\CampusEvents --vulnerable --include-transitive
+dotnet package list --project tests\CampusEvents.Tests --vulnerable --include-transitive
 ```
 
-once, from then on only this:
+Update an affected package to a patched **10.0.x** version, rebuild and rerun the tests; record the decision in `docs/Project1-Traceability.md`.
+
+## Release and deployment
+
+**Live application:** https://<app-name>.azurewebsites.net  _(replace with the real URL)_
+
+### Pipeline
+
+| Workflow | Trigger | What it does |
+| --- | --- | --- |
+| `CEMS CI` (`cems-ci.yml`) | Pull request to `main`, manual, or called by CD | Restore → Release build → full SQL Server (LocalDB) test suite → TRX → `dotnet publish` → `cems-release.zip` + `cems-release.sha256` |
+| `CEMS Azure Deploy` (`cems-deploy-azure.yml`) | Push to `main`, manual | Calls CI; **only if CI passes**: downloads that run's ZIP, verifies SHA-256, signs in to Azure with OIDC (no stored password), deploys to App Service, smoke-tests `$AZURE_WEBAPP_URL/Events` |
+
+A failing test stops CI, so no Release artifact exists and the deploy job never starts. The pipeline
+never runs database migrations.
+
+### Azure environment (Azure for Students)
+
+| Resource | Choice |
+| --- | --- |
+| Resource group | `rg-cems-<alias>` (single group for everything) |
+| Web App | Windows, **Free F1**, .NET 10 runtime, HTTPS Only |
+| Azure SQL | Logical server `<sql-server>.database.windows.net`, database `cemsdb`, **free offer** (serverless, auto-pause when the monthly allowance is used) |
+| SQL network | Selected networks only: Web App outbound IPs (+ temporary operator IP during migrations) |
+| SQL identities | Server admin (migrations only, never in the app) · contained user `cems_runtime` (`db_datareader` + `db_datawriter`) used by the app |
+| GitHub → Azure | User-assigned managed identity with a federated credential for `main` (Deployment Center); secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`; variables `AZURE_WEBAPP_NAME` (resource name) and `AZURE_WEBAPP_URL` (full `https://` default domain) |
+
+App Service **App settings** (values never stored in Git or GitHub):
+
+| Name | Value |
+| --- | --- |
+| `ASPNETCORE_ENVIRONMENT` | `Production` |
+| `ConnectionStrings__DefaultConnection` | `Server=tcp:<sql-server>.database.windows.net,1433;Initial Catalog=cemsdb;User ID=cems_runtime;Password=<private>;Encrypt=True;TrustServerCertificate=False;Connection Timeout=60;` |
+| `Bootstrap__AdministratorEmail` | Only temporarily, for the first Administrator (see below) |
+
+### Schema migrations (operator step, never in the pipeline)
+
+From the solution root, with your client IP temporarily allowed in the SQL firewall and the **SQL admin**
+connection string set only in this terminal:
 
 ```cmd
-dotnet run --project src/CampusEvents --launch-profile https
+dotnet ef migrations script --idempotent --project src\CampusEvents --startup-project src\CampusEvents -o artifacts\cems-idempotent.sql
+set "ConnectionStrings__DefaultConnection=<admin connection string>"
+dotnet ef database update --project src\CampusEvents --startup-project src\CampusEvents -- --environment Production
+set ConnectionStrings__DefaultConnection=
 ```
 
-If dependency restore reports a vulnerability, inspect the package advisory. Update the affected direct dependency to a compatible patched version, then rebuild and retest.
+Then remove the temporary firewall rule for your IP.
+
+### First production Administrator (safe bootstrap)
+
+There is no admin-creation endpoint and Development seeding never runs in Production.
+
+1. Register a normal account on the live site (`/Account/Register`) with your own password.
+2. In the Web App → Environment variables, add `Bootstrap__AdministratorEmail` = that email → Apply (the app restarts).
+3. On startup CEMS creates the `Organizer`/`Administrator` roles and, **only if no Administrator exists yet**, grants Administrator to that existing account.
+4. Sign out and in again; the **Administration** menu appears. Delete the `Bootstrap__AdministratorEmail` setting.
+
+Organizer access is then granted from `/AdminUsers`.
+
+### Manual alternative (Azure CLI)
 
 ```cmd
-dotnet package update --vulnerable --project src/CampusEvents
+dotnet publish .\src\CampusEvents\CampusEvents.csproj -c Release -o .\artifacts\CampusEvents-Release
+tar -a -cf .\artifacts\cems-release.zip -C .\artifacts\CampusEvents-Release .
+certutil -hashfile .\artifacts\cems-release.zip SHA256
+az login
+az webapp deploy --resource-group <rg> --name <app-name> --src-path .\artifacts\cems-release.zip --type zip
 ```
 
-Open the URL printed by the application and select Events.
-
-## Current scope
-
-- `/Events` lists Published upcoming Events from SQL Server in chronological order (start time, then Id), with title/location search, Category filter and pagination (10, 25 or 50 per page; default 10). Links keep the active criteria; an explicitly invalid `pageSize` returns HTTP 400 with an explanatory page.
-- `/Events/Details/{id}` shows a Published Event with its Category, Organizer, schedule and configured capacity; missing or non-Published Events return a controlled HTTP 404 page.
-- Relational model: `Event`, `Category`, `ApplicationUser` (organizer reference), with foreign keys, restricted deletes and check constraints (start before end, capacity > 0).
-- Accounts (ASP.NET Core Identity): Register, Login, Logout (antiforgery-protected POST), AccessDenied, and the protected `/Participant` page. Roles: `Organizer`, `Administrator`; every signed-in user has Participant capabilities.
-- Organizer workflow (role `Organizer`): `/Events/Manage` lists the signed-in Organizer's own Events; `/Events/Create` creates a Draft (owner and status assigned by the server); `/Events/Edit/{id}` edits owned Draft or Published Events (Cancelled cannot be edited). Lifecycle commands (POST): Publish (owned future Draft), Cancel (owned Published before start; the record is kept and its Details page shows "Cancelled"), and Delete Draft with a confirmation page.
-- Participant registration (any signed-in user): Register from an Event's Details page, view `/Registrations/Mine`, and cancel before the Event starts. Details shows current registrations and remaining capacity. Capacity is enforced with a SQL Server transaction that locks the Event row, so two users cannot take the last place; a unique `(UserId, EventId)` index blocks duplicates.
-- Organizer Registration oversight: `/Events/Registrations/{id}` lists participants, count and remaining capacity for owned Events (an Organizer who is also Administrator may view any Event).
-- Administration (role `Administrator`): `/Admin/Events` pages through all Events (10/25/50) and cancels eligible Published Events; `/AdminUsers` grants/removes the Organizer role; `/AdminCategories` creates, renames and deletes unused Categories (names unique ignoring case).
-- xUnit tests run against isolated, migration-created SQL Server databases with a fixed test clock, including HTTP-level tests through `WebApplicationFactory`.
+Operational procedures: `docs/Operations-SOP.md`, `docs/Recovery-and-Incident-Response.md`.
+After grading, delete the single resource group (this destroys the database) only once evaluation is complete.
